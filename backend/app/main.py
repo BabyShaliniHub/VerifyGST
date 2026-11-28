@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -7,13 +10,21 @@ from app.api.graph import router as graph_router
 from app.api.health import router as health_router
 from app.api.readiness import router as readiness_router
 from app.api.verifications import router as verification_router
+from app.api.warmup import start_warm_up
 from app.core.config import cors_origins
 from app.core.info import SERVICE_VERSION
 from app.services.demo.environment import build_demo_environment
 
 
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # Warm the graph search up in the background so the first user request is not the slow one.
+    start_warm_up()
+    yield
+
+
 def create_app() -> FastAPI:
-    application = FastAPI(title="VerifiGST API", version=SERVICE_VERSION)
+    application = FastAPI(title="VerifiGST API", version=SERVICE_VERSION, lifespan=lifespan)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins(),
