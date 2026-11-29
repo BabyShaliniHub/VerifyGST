@@ -15,7 +15,10 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
+    Identity,
     Index,
+    Integer,
     Numeric,
     SmallInteger,
     String,
@@ -176,3 +179,141 @@ class AuditEvent(Base):
     entity_type: Mapped[str] = mapped_column(Text)
     entity_id: Mapped[str | None] = mapped_column(Text)
     details: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))  # never put secrets here
+
+
+class Case(Base):
+    """An investigation opened from a finding. The finding is stored as a snapshot, so the case
+    stays readable if the underlying data changes later."""
+
+    __tablename__ = "cases"
+    __table_args__ = (
+        CheckConstraint("char_length(btrim(title)) BETWEEN 1 AND 200", name="ck_cases_title_length"),
+        CheckConstraint("status IN ('open', 'in_review', 'closed')", name="ck_cases_status_valid"),
+        CheckConstraint("priority IN ('low', 'medium', 'high')", name="ck_cases_priority_valid"),
+        CheckConstraint(
+            "loop_key IS NULL OR char_length(loop_key) BETWEEN 1 AND 2000", name="ck_cases_loop_key_length"
+        ),
+        CheckConstraint("jsonb_typeof(finding_snapshot) = 'object'", name="ck_cases_snapshot_is_object"),
+        CheckConstraint(
+            "closure_reason IS NULL OR char_length(btrim(closure_reason)) BETWEEN 1 AND 1000",
+            name="ck_cases_closure_reason_length",
+        ),
+        CheckConstraint("char_length(btrim(created_by)) BETWEEN 1 AND 100", name="ck_cases_created_by_length"),
+        CheckConstraint(
+            "(status = 'closed' AND closure_reason IS NOT NULL AND closed_at IS NOT NULL) "
+            "OR (status <> 'closed' AND closure_reason IS NULL AND closed_at IS NULL)",
+            name="ck_cases_closed_consistency",
+        ),
+        Index("ix_cases_status", "status"),
+        Index("ix_cases_created_at", "created_at"),
+        Index(
+            "ix_cases_one_active_per_loop",
+            "loop_key",
+            unique=True,
+            postgresql_where=text("loop_key IS NOT NULL AND status <> 'closed'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _id_column()
+    case_number: Mapped[int] = mapped_column(Integer, Identity(always=True), unique=True)
+    title: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default=text("'open'"))
+    priority: Mapped[str] = mapped_column(Text)
+    loop_key: Mapped[str | None] = mapped_column(Text)
+    finding_snapshot: Mapped[dict] = mapped_column(JSONB)
+    closure_reason: Mapped[str | None] = mapped_column(Text)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(Text, server_default=text("'analyst'"))
+    is_synthetic: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_at: Mapped[datetime] = _created_at_column()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class CaseCompany(Base):
+    __tablename__ = "case_companies"
+    __table_args__ = (
+        UniqueConstraint("case_id", "company_id", name="uq_case_companies_case_company"),
+        CheckConstraint("position BETWEEN 0 AND 99", name="ck_case_companies_position_valid"),
+        Index("ix_case_companies_company", "company_id"),
+    )
+
+    case_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cases.id", ondelete="RESTRICT"), primary_key=True)
+    position: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    company_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"))
+
+
+class CaseTransaction(Base):
+    __tablename__ = "case_transactions"
+    __table_args__ = (
+        UniqueConstraint("case_id", "transaction_id", name="uq_case_transactions_case_transaction"),
+        CheckConstraint("position BETWEEN 0 AND 99", name="ck_case_transactions_position_valid"),
+        Index("ix_case_transactions_transaction", "transaction_id"),
+    )
+
+    case_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cases.id", ondelete="RESTRICT"), primary_key=True)
+    position: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    transaction_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("transactions.id", ondelete="RESTRICT"))
+
+
+class CaseNote(Base):
+    """Append-only. A database trigger rejects every UPDATE, DELETE and TRUNCATE."""
+
+    __tablename__ = "case_notes"
+    __table_args__ = (
+        CheckConstraint("char_length(btrim(body)) BETWEEN 1 AND 5000", name="ck_case_notes_body_length"),
+        CheckConstraint("char_length(btrim(created_by)) BETWEEN 1 AND 100", name="ck_case_notes_created_by_length"),
+        Index("ix_case_notes_case_created", "case_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _id_column()
+    case_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cases.id", ondelete="RESTRICT"))
+    body: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(Text, server_default=text("'analyst'"))
+    is_synthetic: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_at: Mapped[datetime] = _created_at_column()
+
+
+class CaseEvidenceItem(Base):
+    """Append-only. A record of evidence received for a case; the file itself is not stored.
+
+    transaction_id, when set, must be one of the case's own transactions (composite foreign key).
+    """
+
+    __tablename__ = "case_evidence_items"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["case_id", "transaction_id"],
+            ["case_transactions.case_id", "case_transactions.transaction_id"],
+            ondelete="RESTRICT",
+            name="fk_case_evidence_items_case_id_case_transactions",
+        ),
+        CheckConstraint(
+            "kind IN ('invoice', 'e_way_bill', 'payment_record', 'delivery_record', 'correspondence', 'other')",
+            name="ck_case_evidence_items_kind_valid",
+        ),
+        CheckConstraint(
+            "char_length(btrim(description)) BETWEEN 1 AND 2000", name="ck_case_evidence_items_description_length"
+        ),
+        CheckConstraint(
+            "reference IS NULL OR char_length(btrim(reference)) BETWEEN 1 AND 200",
+            name="ck_case_evidence_items_reference_length",
+        ),
+        CheckConstraint(
+            "char_length(btrim(created_by)) BETWEEN 1 AND 100", name="ck_case_evidence_items_created_by_length"
+        ),
+        Index("ix_case_evidence_items_case_created", "case_id", "created_at"),
+        Index("ix_case_evidence_items_transaction", "transaction_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _id_column()
+    case_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cases.id", ondelete="RESTRICT"))
+    transaction_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    reference: Mapped[str | None] = mapped_column(Text)
+    received_on: Mapped[date | None] = mapped_column(Date)
+    created_by: Mapped[str] = mapped_column(Text, server_default=text("'analyst'"))
+    is_synthetic: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_at: Mapped[datetime] = _created_at_column()
