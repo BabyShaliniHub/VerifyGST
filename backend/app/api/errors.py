@@ -22,6 +22,12 @@ logger = logging.getLogger("verifigst.api")
 
 # Only these paths use the new validation error shape.
 CONSISTENT_ERROR_PATHS = ("/api/v1/graph", "/api/v1/findings")
+# Every path below these prefixes also uses it, for example /api/v1/cases/{id}/notes.
+CONSISTENT_ERROR_PREFIXES = ("/api/v1/cases",)
+
+
+def uses_consistent_errors(path: str) -> bool:
+    return path in CONSISTENT_ERROR_PATHS or path.startswith(CONSISTENT_ERROR_PREFIXES)
 
 
 class ApiError(Exception):
@@ -67,7 +73,7 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(request: Request, exc: RequestValidationError):
-        if request.url.path not in CONSISTENT_ERROR_PATHS:
+        if not uses_consistent_errors(request.url.path):
             return await request_validation_exception_handler(request, exc)
         details = [
             {"field": ".".join(str(part) for part in error["loc"][1:]), "message": error["msg"]}
