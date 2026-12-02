@@ -1,5 +1,8 @@
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { errorMessage } from '../../lib/apiClient'
 import { formatDate } from '../../lib/format'
+import { openCase } from '../investigations/casesApi'
 import type { Analysis, ApiCompany, ApiFinding, ApiTransaction } from './explorerApi'
 import {
   checkStateLabels,
@@ -140,6 +143,77 @@ function TransactionDetails({
   )
 }
 
+type OpenCaseState =
+  | { status: 'idle' }
+  | { status: 'confirming' }
+  | { status: 'opening' }
+  | { status: 'error'; message: string }
+
+const primaryButton =
+  'rounded-md border border-forest bg-forest px-3 py-2 text-white disabled:opacity-50'
+const secondaryButton =
+  'rounded-md border border-line bg-surface px-3 py-2 hover:bg-canvas disabled:opacity-50'
+
+/**
+ * Opens a case for this loop, or goes to the loop's existing active case. A case is a permanent
+ * record, so the first click only asks for confirmation. The server finds the loop itself.
+ */
+function OpenCaseControl({ finding }: { finding: ApiFinding }) {
+  const navigate = useNavigate()
+  const [state, setState] = useState<OpenCaseState>({ status: 'idle' })
+
+  const open = async () => {
+    setState({ status: 'opening' })
+    try {
+      const result = await openCase(finding.companies.map((company) => company.id))
+      navigate(`/investigations?case=${encodeURIComponent(result.case.id)}`)
+    } catch (error) {
+      setState({ status: 'error', message: errorMessage(error) })
+    }
+  }
+
+  return (
+    <div className="mt-4 border-t border-line pt-3">
+      {state.status === 'idle' ? (
+        <button type="button" onClick={() => setState({ status: 'confirming' })} className={primaryButton}>
+          Open case
+        </button>
+      ) : (
+        <div>
+          <p>
+            Open an investigation case for this loop? It is saved in the database and cannot be
+            deleted, only closed with a reason. If the loop already has an active case, you are taken
+            to that one instead.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={open}
+              disabled={state.status === 'opening'}
+              className={primaryButton}
+            >
+              {state.status === 'opening' ? 'Opening...' : 'Yes, open the case'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setState({ status: 'idle' })}
+              disabled={state.status === 'opening'}
+              className={secondaryButton}
+            >
+              Cancel
+            </button>
+          </div>
+          {state.status === 'error' && (
+            <p role="alert" className="mt-2 border-l-4 border-gold bg-canvas px-3 py-2">
+              {state.message}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function FindingCard({
   finding,
   active,
@@ -218,6 +292,8 @@ function FindingCard({
       >
         {active ? 'Remove highlight' : 'Highlight on graph'}
       </button>
+
+      <OpenCaseControl finding={finding} />
     </article>
   )
 }

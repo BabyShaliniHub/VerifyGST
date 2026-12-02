@@ -144,3 +144,10 @@ export function changeStatus(caseId: string, status: CaseStatus, reason: string)
     reason: reason.trim() || null,
   })
 }
+
+export type OpenCaseResponse = { case: ApiCase; created: boolean }
+
+/** Opens a case for a trading loop, or returns the loop's existing active case (created is false). */
+export function openCase(companyIds: string[]): Promise<OpenCaseResponse> {
+  return postJson<OpenCaseResponse>('/api/v1/cases', { company_ids: companyIds })
+}
