@@ -341,6 +341,14 @@ def live(seeded):
     with get_engine().connect() as connection:
         outer = connection.begin()
         app = create_app()
+        # Real cases may already exist in the database. Close them inside this test's own transaction,
+        # which is always rolled back, so the seeded loops are free for the test to open.
+        connection.execute(
+            text(
+                "UPDATE cases SET status = 'closed', closure_reason = 'closed for test isolation', "
+                "closed_at = now() WHERE status <> 'closed'"
+            )
+        )
         app.dependency_overrides[get_connection] = lambda: NoCommit(connection)
         yield TestClient(app)
         outer.rollback()
