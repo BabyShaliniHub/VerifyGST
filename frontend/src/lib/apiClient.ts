@@ -23,7 +23,8 @@ export function errorMessage(error: unknown): string {
   return error instanceof ApiRequestError ? error.message : 'Something went wrong. Please try again.'
 }
 
-export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** Sends the request and returns the response, or throws an ApiRequestError for any failure. */
+async function request(path: string, init: RequestInit): Promise<Response> {
   let response: Response
   try {
     response = await fetch(`${BASE_URL}${path}`, init)
@@ -47,9 +48,22 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
     }
     throw new ApiRequestError('service', message, response.status, code)
   }
+  return response
+}
 
+export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await request(path, init)
   try {
     return (await response.json()) as T
+  } catch {
+    throw new ApiRequestError('service', 'The service sent an unreadable response.', response.status)
+  }
+}
+
+export async function requestText(path: string, init: RequestInit = {}): Promise<string> {
+  const response = await request(path, init)
+  try {
+    return await response.text()
   } catch {
     throw new ApiRequestError('service', 'The service sent an unreadable response.', response.status)
   }

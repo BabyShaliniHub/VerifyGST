@@ -1,163 +1,170 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Download } from 'lucide-react'
+import { errorMessage } from '../../lib/apiClient'
 import { downloadText, toCsv } from '../../lib/download'
-import { formatDate } from '../../lib/format'
-import { cases } from '../overview/demoData'
 import {
-  demoEvidence,
-  evidenceKinds,
-  type EvidenceKind,
-  type EvidenceRecord,
-} from './demoEvidence'
+  fetchEvidence,
+  fetchReport,
+  type ApiEvidenceRecord,
+  type EvidenceCategory,
+  type EvidenceListResponse,
+  type ReportFormat,
+} from './evidenceApi'
 
 const fieldClass = 'rounded-md border border-line bg-surface px-3 py-2'
 
-const gapCaseIds = new Set(cases.filter((c) => c.evidenceGap).map((c) => c.id))
-
-const sectionHeadings: Record<EvidenceKind, string> = {
-  Fact: 'FACTS',
-  'Rule-based finding': 'RULE-BASED FINDINGS',
-  'Uncertain information': 'UNCERTAIN INFORMATION',
-  'Investigator note': 'INVESTIGATOR NOTES',
+const categoryLabels: Record<EvidenceCategory, string> = {
+  fact: 'Fact',
+  finding: 'Rule-based finding',
+  uncertain: 'Uncertain information',
+  note: 'Investigator note',
+  evidence: 'Evidence received',
 }
+const categories = Object.keys(categoryLabels) as EvidenceCategory[]
 
-function formatDateTime(iso: string): string {
-  const text = new Date(iso).toLocaleString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-    timeZone: 'UTC',
-  })
-  return `${text} UTC`
-}
+type ListState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; data: EvidenceListResponse }
 
-function buildReport(caseId: string): string {
-  const c = cases.find((x) => x.id === caseId)
-  const records = demoEvidence.filter((e) => e.caseId === caseId)
-  const lines: string[] = [
-    'VerifiGST case report - demonstration data',
-    '',
-    `Case: ${caseId}${c ? ` - ${c.title}` : ''}`,
-  ]
-  if (c) {
-    lines.push(
-      `Priority: ${c.priority}`,
-      `Status (demonstration dataset): ${c.status}`,
-      `Last updated: ${formatDate(c.updated)}`,
-    )
-  }
-  lines.push(
-    '',
-    'This report keeps facts, rule-based findings, uncertain information and investigator notes separate. Rule-based findings are indicators for investigation, not proof of wrongdoing. Missing evidence is not treated as a positive result.',
-  )
-  evidenceKinds.forEach((kind) => {
-    lines.push('', sectionHeadings[kind])
-    const items = records.filter((e) => e.kind === kind)
-    if (items.length === 0) lines.push('None recorded.')
-    items.forEach((e) => {
-      lines.push(
-        `- [${e.id}] ${e.check}: ${e.result}`,
-        `  ${e.explanation}`,
-        `  Limitations: ${e.limitations}`,
-        `  Source: ${e.source} (${e.sourceType}); recorded ${e.timestamp}; source available: ${
-          e.sourceAvailable ? 'yes' : 'no'
-        }`,
-      )
-    })
-  })
-  return lines.join('\r\n') + '\r\n'
-}
+type DownloadState = { status: 'idle' } | { status: 'working' } | { status: 'error'; message: string }
 
-function exportCsv(rows: EvidenceRecord[]) {
-  const header = [
-    'evidence_id',
-    'case_id',
-    'kind',
-    'subject',
-    'check',
-    'result',
-    'explanation',
-    'limitations',
-    'source',
-    'source_type',
-    'source_available',
-    'timestamp_utc',
-    'data_label',
-  ]
-  const body = rows.map((e) => [
-    e.id,
-    e.caseId,
-    e.kind,
-    e.subject,
-    e.check,
-    e.result,
-    e.explanation,
-    e.limitations,
-    e.source,
-    e.sourceType,
-    e.sourceAvailable ? 'yes' : 'no',
-    e.timestamp,
-    'Synthetic demonstration data',
+const CSV_HEADER = [
+  'case_reference',
+  'category',
+  'subject',
+  'check',
+  'result',
+  'explanation',
+  'limitations',
+  'source',
+  'source_available',
+  'recorded_at_utc',
+  'recorded_by',
+  'data_label',
+]
+
+function exportCsv(rows: ApiEvidenceRecord[]) {
+  const body = rows.map((r) => [
+    r.case_reference,
+    r.category,
+    r.subject,
+    r.check,
+    r.result,
+    r.explanation,
+    r.limitations,
+    r.source,
+    r.source_available ? 'yes' : 'no',
+    r.recorded_at,
+    r.recorded_by,
+    r.is_synthetic ? 'Synthetic demonstration data' : 'Not marked synthetic',
   ])
-  downloadText(
-    'verifigst-evidence-demo.csv',
-    '\uFEFF' + toCsv([header, ...body]),
-    'text/csv;charset=utf-8',
-  )
+  downloadText('verifigst-evidence.csv', '\uFEFF' + toCsv([CSV_HEADER, ...body]), 'text/csv;charset=utf-8')
+}
+
+function recordedText(r: ApiEvidenceRecord): string {
+  if (!r.recorded_at) return 'Read from the current records when this page was loaded'
+  return r.recorded_by ? `${r.recorded_at} by ${r.recorded_by}` : r.recorded_at
 }
 
 export default function EvidencePage() {
   const [params] = useSearchParams()
+  const [state, setState] = useState<ListState>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
   const [search, setSearch] = useState('')
-  const [kindFilter, setKindFilter] = useState<'all' | EvidenceKind>('all')
-  const [caseFilter, setCaseFilter] = useState('all')
+  const [categoryFilter, setCategoryFilter] = useState<'all' | EvidenceCategory>('all')
+  const [caseFilter, setCaseFilter] = useState(params.get('case') ?? 'all')
   const [gapsOnly, setGapsOnly] = useState(params.get('gaps') === 'true')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [download, setDownload] = useState<DownloadState>({ status: 'idle' })
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchEvidence(controller.signal).then(
+      (data) => {
+        if (!controller.signal.aborted) setState({ status: 'ready', data })
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setState({ status: 'error', message: errorMessage(error) })
+      },
+    )
+    return () => controller.abort()
+  }, [attempt])
+
+  const records = useMemo(() => (state.status === 'ready' ? state.data.records : []), [state])
+
+  const caseOptions = useMemo(() => {
+    const seen = new Map<string, string>()
+    records.forEach((r) => {
+      if (!seen.has(r.case_id)) seen.set(r.case_id, r.case_reference)
+    })
+    return [...seen.entries()]
+  }, [records])
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return demoEvidence
-      .filter((e) => {
-        if (kindFilter !== 'all' && e.kind !== kindFilter) return false
-        if (caseFilter !== 'all' && e.caseId !== caseFilter) return false
-        if (gapsOnly && !gapCaseIds.has(e.caseId)) return false
-        if (q) {
-          const text = [e.id, e.caseId, e.subject, e.check, e.result, e.explanation, e.source]
-            .join(' ')
-            .toLowerCase()
-          if (!text.includes(q)) return false
-        }
-        return true
-      })
-      .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
-  }, [search, kindFilter, caseFilter, gapsOnly])
+    return records.filter((r) => {
+      if (categoryFilter !== 'all' && r.category !== categoryFilter) return false
+      if (caseFilter !== 'all' && r.case_id !== caseFilter) return false
+      if (gapsOnly && !r.case_has_gap) return false
+      if (q) {
+        const text = [r.case_reference, r.subject, r.check, r.result, r.explanation, r.source]
+          .join(' ')
+          .toLowerCase()
+        if (!text.includes(q)) return false
+      }
+      return true
+    })
+  }, [records, search, categoryFilter, caseFilter, gapsOnly])
+
+  const retry = () => {
+    setState({ status: 'loading' })
+    setAttempt((n) => n + 1)
+  }
 
   const clearFilters = () => {
     setSearch('')
-    setKindFilter('all')
+    setCategoryFilter('all')
     setCaseFilter('all')
     setGapsOnly(false)
   }
 
-  const selected = demoEvidence.find((e) => e.id === selectedId)
-  const selectedCase = selected ? cases.find((c) => c.id === selected.caseId) : undefined
+  const selected = records.find((r) => r.id === selectedId)
+
+  const downloadReport = async (record: ApiEvidenceRecord, format: ReportFormat) => {
+    setDownload({ status: 'working' })
+    try {
+      const text = await fetchReport(record.case_id, format)
+      const isCsv = format === 'csv'
+      downloadText(
+        `${record.case_reference}-report.${isCsv ? 'csv' : 'txt'}`,
+        isCsv ? '\uFEFF' + text : text,
+        isCsv ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8',
+      )
+      setDownload({ status: 'idle' })
+    } catch (error) {
+      setDownload({ status: 'error', message: errorMessage(error) })
+    }
+  }
+
+  const anySynthetic = records.some((r) => r.is_synthetic)
 
   return (
     <section>
       <h1 className="text-2xl font-semibold">Evidence and Reports</h1>
       <p className="mt-2 max-w-3xl">
-        A traceable record of what each check found. Facts are retrieved from a source.
-        Rule-based findings come from configured rules and are indicators, not proof. Uncertain
-        information has limits or a missing source. Investigator notes are human comments.
+        A traceable record of what each case rests on. Facts come from transaction records.
+        Rule-based findings were saved with the case when it was opened and are indicators, not
+        proof. Uncertain information is what could not be established. Investigator notes and
+        evidence received were entered by a person.
       </p>
 
       <p className="mt-4 max-w-3xl border-l-4 border-gold bg-surface px-4 py-3">
-        Demonstration data. These evidence records are synthetic and are not connected to a
-        backend, a document store or any real source. Exports contain only this synthetic data.
+        These records are read from the cases stored in the VerifiGST database and are the same
+        records the downloadable case report contains. There is no login yet, so notes and evidence
+        are recorded as &quot;analyst&quot;. The evidence files themselves are not stored here.
+        {anySynthetic && ' Records marked synthetic come from synthetic demonstration data.'}
       </p>
 
       <div className="mt-6 flex flex-wrap items-end gap-4">
@@ -170,7 +177,7 @@ export default function EvidencePage() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Record, case, invoice or check"
+            placeholder="Case, company, invoice or check"
             className={`${fieldClass} w-64`}
           />
         </div>
@@ -180,14 +187,14 @@ export default function EvidencePage() {
           </label>
           <select
             id="ev-kind"
-            value={kindFilter}
-            onChange={(e) => setKindFilter(e.target.value as 'all' | EvidenceKind)}
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as 'all' | EvidenceCategory)}
             className={fieldClass}
           >
             <option value="all">All kinds</option>
-            {evidenceKinds.map((k) => (
-              <option key={k} value={k}>
-                {k}
+            {categories.map((c) => (
+              <option key={c} value={c}>
+                {categoryLabels[c]}
               </option>
             ))}
           </select>
@@ -203,9 +210,9 @@ export default function EvidencePage() {
             className={fieldClass}
           >
             <option value="all">All cases</option>
-            {cases.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.id}
+            {caseOptions.map(([id, reference]) => (
+              <option key={id} value={id}>
+                {reference}
               </option>
             ))}
           </select>
@@ -231,33 +238,65 @@ export default function EvidencePage() {
           <Download size={18} aria-hidden="true" />
           Export CSV
         </button>
-        <span className="pb-2 text-base text-ink/70">
-          {visible.length} of {demoEvidence.length} records
-        </span>
+        {state.status === 'ready' && (
+          <span className="pb-2 text-base text-ink/70">
+            {visible.length} of {records.length} records
+            {state.data.cases_total > state.data.cases_included
+              ? ` (from the newest ${state.data.cases_included} of ${state.data.cases_total} cases)`
+              : ''}
+          </span>
+        )}
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_28rem]">
         <div>
-          {visible.length === 0 ? (
+          {state.status === 'loading' && (
+            <p role="status" className="border border-line bg-surface px-4 py-3">
+              Loading the evidence...
+            </p>
+          )}
+          {state.status === 'error' && (
+            <div role="alert" className="border-l-4 border-gold bg-surface px-4 py-3">
+              <p>The evidence could not be loaded. {state.message}</p>
+              <button type="button" onClick={retry} className={`${fieldClass} mt-2 hover:bg-canvas`}>
+                Try again
+              </button>
+            </div>
+          )}
+          {state.status === 'ready' && records.length === 0 && (
+            <p className="border border-line bg-surface px-4 py-3">
+              No cases yet, so there is no evidence to show. A case is opened from a trading loop in
+              the{' '}
+              <Link to="/network" className="text-forest underline underline-offset-2">
+                Network Explorer
+              </Link>
+              .
+            </p>
+          )}
+          {state.status === 'ready' && records.length > 0 && visible.length === 0 && (
             <p className="border border-line bg-surface px-4 py-3">
               No evidence records match these filters.
             </p>
-          ) : (
+          )}
+          {visible.length > 0 && (
             <ul className="divide-y divide-line border border-line bg-surface">
-              {visible.map((e) => (
-                <li key={e.id}>
+              {visible.map((r) => (
+                <li key={r.id}>
                   <button
                     type="button"
-                    onClick={() => setSelectedId(e.id)}
-                    aria-current={e.id === selectedId ? 'true' : undefined}
+                    onClick={() => {
+                      setSelectedId(r.id)
+                      setDownload({ status: 'idle' })
+                    }}
+                    aria-current={r.id === selectedId ? 'true' : undefined}
                     className={`w-full px-4 py-3 text-left hover:bg-canvas ${
-                      e.id === selectedId ? 'bg-sunken' : ''
+                      r.id === selectedId ? 'bg-sunken' : ''
                     }`}
                   >
-                    <span className="font-semibold">{e.id}</span> {e.check}: {e.result}
+                    <span className="font-semibold">{r.check}</span>: {r.result}
                     <span className="block text-base text-ink/70">
-                      {e.kind} - {e.caseId} - {formatDateTime(e.timestamp)}
-                      {e.sourceAvailable ? '' : ' - source not available'}
+                      {categoryLabels[r.category]} - {r.case_reference} - {r.recorded_at || 'current record'}
+                      {r.source_available ? '' : ' - source not available'}
                     </span>
                   </button>
                 </li>
@@ -270,19 +309,21 @@ export default function EvidencePage() {
           {!selected && <p>Select an evidence record to see its details.</p>}
           {selected && (
             <div>
-              <h2 className="text-xl font-semibold">{selected.id}</h2>
-              <p className="text-base text-ink/70">{selected.kind}</p>
+              <h2 className="text-xl font-semibold">{selected.check}</h2>
+              <p className="text-base text-ink/70">
+                {categoryLabels[selected.category]} - {selected.id}
+              </p>
               <dl className="mt-4 flex flex-col gap-3">
                 <div>
                   <dt className="font-semibold">Case</dt>
                   <dd>
                     <Link
-                      to={`/investigations?case=${selected.caseId}`}
+                      to={`/investigations?case=${encodeURIComponent(selected.case_id)}`}
                       className="text-forest underline underline-offset-2"
                     >
-                      {selected.caseId}
+                      {selected.case_reference}
                     </Link>
-                    {selectedCase ? ` - ${selectedCase.title}` : ''}
+                    {` - ${selected.case_title}`}
                   </dd>
                 </div>
                 <div>
@@ -290,54 +331,61 @@ export default function EvidencePage() {
                   <dd>{selected.subject}</dd>
                 </div>
                 <div>
-                  <dt className="font-semibold">Check</dt>
-                  <dd>{selected.check}</dd>
-                </div>
-                <div>
                   <dt className="font-semibold">Result</dt>
-                  <dd>{selected.result}</dd>
+                  <dd className="whitespace-pre-wrap">{selected.result}</dd>
                 </div>
-                <div>
-                  <dt className="font-semibold">Explanation</dt>
-                  <dd>{selected.explanation}</dd>
-                </div>
+                {selected.explanation && (
+                  <div>
+                    <dt className="font-semibold">Explanation</dt>
+                    <dd className="whitespace-pre-wrap">{selected.explanation}</dd>
+                  </div>
+                )}
                 <div>
                   <dt className="font-semibold">Limitations</dt>
                   <dd>{selected.limitations}</dd>
                 </div>
                 <div>
                   <dt className="font-semibold">Source</dt>
-                  <dd>
-                    {selected.source} ({selected.sourceType})
-                  </dd>
+                  <dd>{selected.source}</dd>
                 </div>
                 <div>
                   <dt className="font-semibold">Source available</dt>
                   <dd>
-                    {selected.sourceAvailable
+                    {selected.source_available
                       ? 'Yes'
-                      : 'No. The source was not available in this demonstration.'}
+                      : 'No. The source is not stored in VerifiGST or no reference was recorded.'}
                   </dd>
                 </div>
                 <div>
                   <dt className="font-semibold">Recorded</dt>
-                  <dd>{formatDateTime(selected.timestamp)}</dd>
+                  <dd>{recordedText(selected)}</dd>
                 </div>
               </dl>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadText(
-                    `${selected.caseId}-report.txt`,
-                    buildReport(selected.caseId),
-                    'text/plain;charset=utf-8',
-                  )
-                }
-                className={`${fieldClass} mt-5 inline-flex items-center gap-2 hover:bg-canvas`}
-              >
-                <Download size={18} aria-hidden="true" />
-                Download report for {selected.caseId}
-              </button>
+              <div className="mt-5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void downloadReport(selected, 'text')}
+                  disabled={download.status === 'working'}
+                  className={`${fieldClass} inline-flex items-center gap-2 hover:bg-canvas disabled:opacity-50`}
+                >
+                  <Download size={18} aria-hidden="true" />
+                  Report for {selected.case_reference}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void downloadReport(selected, 'csv')}
+                  disabled={download.status === 'working'}
+                  className={`${fieldClass} inline-flex items-center gap-2 hover:bg-canvas disabled:opacity-50`}
+                >
+                  <Download size={18} aria-hidden="true" />
+                  CSV for {selected.case_reference}
+                </button>
+              </div>
+              {download.status === 'error' && (
+                <p role="alert" className="mt-2 border-l-4 border-gold bg-canvas px-3 py-2">
+                  {download.message}
+                </p>
+              )}
             </div>
           )}
         </aside>
