@@ -23,7 +23,7 @@ logger = logging.getLogger("verifigst.api")
 # Only these paths use the new validation error shape.
 CONSISTENT_ERROR_PATHS = ("/api/v1/graph", "/api/v1/findings")
 # Every path below these prefixes also uses it, for example /api/v1/cases/{id}/notes.
-CONSISTENT_ERROR_PREFIXES = ("/api/v1/cases", "/api/v1/evidence")
+CONSISTENT_ERROR_PREFIXES = ("/api/v1/cases", "/api/v1/evidence", "/api/v1/overview")
 
 
 def uses_consistent_errors(path: str) -> bool:
