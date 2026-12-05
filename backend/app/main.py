@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.case_reports import router as case_reports_router
 from app.api.cases import router as cases_router
 from app.api.errors import register_error_handlers
 from app.api.findings import router as findings_router
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
     application.include_router(graph_router)
     application.include_router(findings_router)
     application.include_router(cases_router)
+    application.include_router(case_reports_router)
     return application
 
 
