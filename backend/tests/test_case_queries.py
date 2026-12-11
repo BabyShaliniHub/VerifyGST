@@ -18,7 +18,7 @@ Loop = namedtuple("Loop", "finding company_ids transaction_ids")
 @pytest.fixture
 def connection():
     if check_database().state is not IntegrationState.CONNECTED:
-        pytest.skip("PostgreSQL is not available. Start it with: scripts\\dev-up.ps1")
+        pytest.skip("PostgreSQL is not available. Start it with: scripts\\test-up.ps1")
     with get_engine().connect() as conn:
         outer = conn.begin()
         yield conn

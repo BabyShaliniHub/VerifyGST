@@ -20,7 +20,7 @@ SECRET = "s3cret-graph-value"
 @pytest.fixture
 def driver():
     if check_graph().state is IntegrationState.UNAVAILABLE:
-        pytest.skip("Neo4j is not running. Start it with: docker compose up -d")
+        pytest.skip("Neo4j is not running. Start the test stack with: scripts\\test-up.ps1")
     graph_driver = create_driver(Settings())
     apply_schema(graph_driver)
     yield graph_driver
@@ -57,14 +57,14 @@ def test_a_malformed_graph_address_is_an_error_not_a_crash():
 
 def test_the_local_graph_database_accepts_the_settings_from_env():
     if check_graph().state is IntegrationState.UNAVAILABLE:
-        pytest.skip("Neo4j is not running. Start it with: docker compose up -d")
+        pytest.skip("Neo4j is not running. Start the test stack with: scripts\\test-up.ps1")
     result = check_graph()
     assert result.state is IntegrationState.CONNECTED, result.detail
 
 
 def test_a_wrong_graph_password_is_refused_and_reported_as_authentication_failed():
     if check_graph().state is IntegrationState.UNAVAILABLE:
-        pytest.skip("Neo4j is not running. Start it with: docker compose up -d")
+        pytest.skip("Neo4j is not running. Start the test stack with: scripts\\test-up.ps1")
     result = check_graph(Settings(neo4j_password="definitely-not-the-password"))
     assert result.state is IntegrationState.AUTHENTICATION_FAILED, result.detail
 

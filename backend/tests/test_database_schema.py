@@ -31,7 +31,7 @@ EXPECTED_TABLES = {
 def connection():
     """A connection inside a transaction that is always rolled back, so tests leave no rows."""
     if check_database().state is not IntegrationState.CONNECTED:
-        pytest.skip("PostgreSQL is not available. Start it with: docker compose up -d")
+        pytest.skip("PostgreSQL is not available. Start the test stack with: scripts\\test-up.ps1")
     engine = create_db_engine(get_settings())
     with engine.connect() as conn:
         transaction = conn.begin()

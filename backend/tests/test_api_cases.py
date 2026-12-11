@@ -331,7 +331,7 @@ def seeded():
         check_database().state is not IntegrationState.CONNECTED
         or check_graph().state is not IntegrationState.CONNECTED
     ):
-        pytest.skip("PostgreSQL and Neo4j must both be running. Start them with: scripts\\dev-up.ps1")
+        pytest.skip("PostgreSQL and Neo4j must both be running. Start them with: scripts\\test-up.ps1")
     return run_seed(audit=False)
 
 

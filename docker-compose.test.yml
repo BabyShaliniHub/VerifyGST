@@ -1,0 +1,27 @@
+# Throwaway Neo4j for the automated tests. Opt-in: nothing here starts with scripts\dev-up.ps1.
+# Start it with scripts\test-up.ps1 and stop it with scripts\test-down.ps1.
+# Its data lives in memory (tmpfs), has no volume, and is gone when the container is removed.
+# It uses the same password as the development Neo4j, taken from .env.
+name: verifigst-test
+
+services:
+  neo4j-test:
+    image: neo4j:5-community
+    container_name: verifigst-neo4j-test
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?Set NEO4J_PASSWORD in .env}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 128m
+    ports:
+      - "127.0.0.1:7690:7687"
+    tmpfs:
+      - /data
+      - /logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    restart: "no"

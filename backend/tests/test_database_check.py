@@ -14,7 +14,7 @@ def unreachable_settings(**overrides) -> Settings:
 
 def skip_if_postgres_is_down():
     if check_database().state is IntegrationState.UNAVAILABLE:
-        pytest.skip("PostgreSQL is not running. Start it with: docker compose up -d")
+        pytest.skip("PostgreSQL is not running. Start the test stack with: scripts\\test-up.ps1")
 
 
 def test_the_password_is_hidden_from_printed_settings_and_urls():

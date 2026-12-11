@@ -152,7 +152,7 @@ def make_loop(conn, size=3):
 @pytest.fixture
 def live():
     if check_database().state is not IntegrationState.CONNECTED:
-        pytest.skip("PostgreSQL is not available. Start it with: scripts\\dev-up.ps1")
+        pytest.skip("PostgreSQL is not available. Start it with: scripts\\test-up.ps1")
     with get_engine().connect() as connection:
         outer = connection.begin()
         app = create_app()
